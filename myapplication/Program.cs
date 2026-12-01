@@ -7,59 +7,113 @@ using Microsoft.OpenApi;
 using myapplication.Configuration;
 using myapplication.Data;
 using myapplication.Services;
+using System.Text;
 
 var builder = WebApplication.CreateBuilder(args);
 
 // Add services to the container.
 
 builder.Services.AddApplicationInsightsTelemetry();
-var azureAdOptions = builder.Configuration.GetSection("AzureAd").Get<AzureAdOptions>()
-    ?? throw new InvalidOperationException("AzureAd configuration is missing.");
 
-if (string.IsNullOrWhiteSpace(azureAdOptions.TenantId) ||
-    string.IsNullOrWhiteSpace(azureAdOptions.ClientId))
-{
-    throw new InvalidOperationException(
-        "AzureAd:TenantId and AzureAd:ClientId must be configured before starting the API.");
-}
+// Get authentication configuration
+//var authOptions = builder.Configuration.GetSection("Authentication").Get<AuthenticationOptions>()
+//    ?? new AuthenticationOptions { AuthType = "AzureAd" };
 
-// Register Azure token service for development token endpoint
-builder.Services.AddSingleton(azureAdOptions);
-builder.Services.AddScoped<IAzureTokenService, AzureTokenService>();
+// Add DbContext first (needed for both auth types)
+builder.Services.AddDbContext<ApplicationDbContext>(options =>
+    options.UseSqlServer(builder.Configuration.GetConnectionString("MyAppConnectionstring")));
 
-var validAudiences = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-{
-    azureAdOptions.ClientId,
-    $"api://{azureAdOptions.ClientId}"
-};
-
-if (!string.IsNullOrWhiteSpace(azureAdOptions.Audience))
-{
-    validAudiences.Add(azureAdOptions.Audience);
-}
-
-builder.Services
-    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
-    .AddJwtBearer(options =>
-    {
-        options.Authority = azureAdOptions.Authority;
-        options.RequireHttpsMetadata = true;
-        options.MapInboundClaims = false;
-        options.TokenValidationParameters = new TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidIssuer = azureAdOptions.Authority,
-            ValidateAudience = true,
-            ValidAudiences = validAudiences,
-            ValidateLifetime = true,
-            ClockSkew = TimeSpan.FromMinutes(1)
-        };
-    });
-
-builder.Services.AddAuthorizationBuilder()
-    .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
-        .RequireAuthenticatedUser()
-        .Build());
+// Configure authentication based on AuthType
+//if (authOptions.AuthType.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
+//{
+//    // SQL Server-based JWT authentication
+//    var jwtOptions = authOptions.SqlServerJwt ?? throw new InvalidOperationException(
+//        "SqlServerJwt configuration is missing when AuthType is set to SqlServer.");
+//
+//    if (string.IsNullOrWhiteSpace(jwtOptions.SecretKey) || jwtOptions.SecretKey.Length < 32)
+//    {
+//        throw new InvalidOperationException(
+//            "SqlServerJwt:SecretKey must be configured with at least 32 characters.");
+//    }
+//
+//    builder.Services.AddSingleton(jwtOptions);
+//    builder.Services.AddScoped<ITokenService, SqlServerTokenService>();
+//
+//    var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtOptions.SecretKey));
+//
+//    builder.Services
+//        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+//        .AddJwtBearer(options =>
+//        {
+//            options.RequireHttpsMetadata = true;
+//            options.MapInboundClaims = false;
+//            options.TokenValidationParameters = new TokenValidationParameters
+//            {
+//                ValidateIssuerSigningKey = true,
+//                IssuerSigningKey = key,
+//                ValidateIssuer = true,
+//                ValidIssuer = jwtOptions.Issuer,
+//                ValidateAudience = true,
+//                ValidAudience = jwtOptions.Audience,
+//                ValidateLifetime = true,
+//                ClockSkew = TimeSpan.FromMinutes(jwtOptions.ClockSkewMinutes)
+//            };
+//        });
+//}
+//else
+//{
+//    // Azure AD authentication (default)
+//    var azureAdOptions = builder.Configuration.GetSection("AzureAd").Get<AzureAdOptions>()
+//        ?? throw new InvalidOperationException("AzureAd configuration is missing.");
+//
+//    if (string.IsNullOrWhiteSpace(azureAdOptions.TenantId) ||
+//        string.IsNullOrWhiteSpace(azureAdOptions.ClientId))
+//    {
+//        throw new InvalidOperationException(
+//            "AzureAd:TenantId and AzureAd:ClientId must be configured before starting the API.");
+//    }
+//
+//    // Register Azure token service for development token endpoint
+//    builder.Services.AddSingleton(azureAdOptions);
+//    builder.Services.AddScoped<IAzureTokenService, AzureTokenService>();
+//
+//    var validAudiences = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+//    {
+//        azureAdOptions.ClientId,
+//        $"api://{azureAdOptions.ClientId}"
+//    };
+//
+//    if (!string.IsNullOrWhiteSpace(azureAdOptions.Audience))
+//    {
+//        validAudiences.Add(azureAdOptions.Audience);
+//    }
+//
+//    builder.Services
+//        .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+//        .AddJwtBearer(options =>
+//        {
+//            options.Authority = azureAdOptions.Authority;
+//            options.RequireHttpsMetadata = true;
+//            options.MapInboundClaims = false;
+//            options.TokenValidationParameters = new TokenValidationParameters
+//            {
+//                ValidateIssuer = true,
+//                ValidIssuer = azureAdOptions.Authority,
+//                ValidateAudience = true,
+//                ValidAudiences = validAudiences,
+//                ValidateLifetime = true,
+//                ClockSkew = TimeSpan.FromMinutes(1)
+//            };
+//        });
+//}
+//
+//// Register AuthenticationOptions for dependency injection in controllers
+//builder.Services.AddSingleton(authOptions);
+//
+//builder.Services.AddAuthorizationBuilder()
+//    .SetFallbackPolicy(new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder()
+//        .RequireAuthenticatedUser()
+//        .Build());
 
 builder.Services.AddControllers();
 var keyVaultUri = builder.Configuration["KeyVault:VaultUri"]
@@ -67,28 +121,26 @@ var keyVaultUri = builder.Configuration["KeyVault:VaultUri"]
 builder.Services.AddSingleton(_ => new SecretClient(
     new Uri(keyVaultUri),
     new DefaultAzureCredential()));
-builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("MyAppConnectionstring")));
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {
-    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
-    {
-        Name = "Authorization",
-        Type = SecuritySchemeType.Http,
-        Scheme = "bearer",
-        BearerFormat = "JWT",
-        In = ParameterLocation.Header,
-        Description = "Enter an Entra ID access token. Do not include the 'Bearer' prefix. Get a token from the /token/get-token endpoint."
-    });
-
-    options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
-    {
-        {
-            new OpenApiSecuritySchemeReference("Bearer", document, null),
-            new List<string>()
-        }
-    });
+    //options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    //{
+    //    Name = "Authorization",
+    //    Type = SecuritySchemeType.Http,
+    //    Scheme = "bearer",
+    //    BearerFormat = "JWT",
+    //    In = ParameterLocation.Header,
+    //    Description = "Enter an Entra ID access token. Do not include the 'Bearer' prefix. Get a token from the /token/get-token endpoint."
+    //});
+    //
+    //options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+    //{
+    //    {
+    //        new OpenApiSecuritySchemeReference("Bearer", document, null),
+    //        new List<string>()
+    //    }
+    //});
 
     options.OrderActionsBy(api =>
     {
@@ -120,8 +172,8 @@ app.UseSwaggerUI();
 
 app.UseHttpsRedirection();
 
-app.UseAuthentication();
-app.UseAuthorization();
+//app.UseAuthentication();
+//app.UseAuthorization();
 
 app.MapControllers();
 
