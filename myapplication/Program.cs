@@ -15,13 +15,24 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddApplicationInsightsTelemetry();
 
-// Get authentication configuration
-//var authOptions = builder.Configuration.GetSection("Authentication").Get<AuthenticationOptions>()
-//    ?? new AuthenticationOptions { AuthType = "AzureAd" };
+// Register Azure Key Vault Configuration Service
+var keyVaultUri = builder.Configuration["KeyVault:VaultUri"]
+    ?? throw new InvalidOperationException("KeyVault:VaultUri is not configured.");
 
-// Add DbContext first (needed for both auth types)
+var secretClient = new SecretClient(new Uri(keyVaultUri), new DefaultAzureCredential());
+builder.Services.AddSingleton(secretClient);
+builder.Services.AddScoped<IKeyVaultConfigurationService>(provider =>
+    new AzureKeyVaultConfigurationService(
+        secretClient,
+        builder.Configuration,
+        provider.GetRequiredService<ILogger<AzureKeyVaultConfigurationService>>()));
+
+// Add DbContext with connection string from configuration service
 builder.Services.AddDbContext<ApplicationDbContext>(options =>
-    options.UseSqlServer(builder.Configuration.GetConnectionString("MyAppConnectionstring")));
+{
+    var configService = builder.Services.BuildServiceProvider().GetRequiredService<IKeyVaultConfigurationService>();
+    options.UseSqlServer(configService.GetSqlConnectionString());
+});
 
 // Configure authentication based on AuthType
 //if (authOptions.AuthType.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
@@ -116,11 +127,6 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
 //        .Build());
 
 builder.Services.AddControllers();
-var keyVaultUri = builder.Configuration["KeyVault:VaultUri"]
-    ?? throw new InvalidOperationException("KeyVault:VaultUri is not configured.");
-builder.Services.AddSingleton(_ => new SecretClient(
-    new Uri(keyVaultUri),
-    new DefaultAzureCredential()));
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(options =>
 {

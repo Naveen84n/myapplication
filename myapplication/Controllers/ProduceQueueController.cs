@@ -1,6 +1,7 @@
 using Microsoft.AspNetCore.Mvc;
 using Azure.Messaging.ServiceBus;
 using System.Text.Json;
+using myapplication.Configuration;
 
 namespace myapplication.Controllers
 {
@@ -9,13 +10,15 @@ namespace myapplication.Controllers
     public class ProduceQueueController : ControllerBase
     {
         private readonly ILogger<ProduceQueueController> _logger;
-        private readonly IConfiguration _configuration;
+        private readonly IKeyVaultConfigurationService _configService;
         private const string QueueName = "myqueue";
 
-        public ProduceQueueController(ILogger<ProduceQueueController> logger, IConfiguration configuration)
+        public ProduceQueueController(
+            ILogger<ProduceQueueController> logger,
+            IKeyVaultConfigurationService configService)
         {
-            _logger = logger;
-            _configuration = configuration;
+            _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+            _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         }
 
         [HttpPost("AddMessage")]
@@ -26,26 +29,19 @@ namespace myapplication.Controllers
                 if (jsonMessage.ValueKind == JsonValueKind.Undefined || jsonMessage.ValueKind == JsonValueKind.Null)
                 {
                     _logger.LogWarning("JSON message is null or undefined");
-                    return BadRequest("JSON message cannot be null or empty");
+                    return BadRequest(new { error = "JSON message cannot be null or empty" });
                 }
 
-                // Convert JsonElement to string
                 string messageContent = jsonMessage.GetRawText();
 
                 if (string.IsNullOrWhiteSpace(messageContent))
                 {
                     _logger.LogWarning("JSON message is empty");
-                    return BadRequest("JSON message cannot be empty");
+                    return BadRequest(new { error = "JSON message cannot be empty" });
                 }
 
-                var connectionString = _configuration.GetConnectionString("ServiceBusConnectionString");
-
-                if (string.IsNullOrEmpty(connectionString))
-                {
-                    _logger.LogError("Service Bus connection string is not configured");
-                    return StatusCode(StatusCodes.Status500InternalServerError,
-                        new { error = "Service Bus connection string is not configured" });
-                }
+                // Get connection string from centralized configuration service
+                var connectionString = _configService.GetServiceBusConnectionString();
 
                 await using var client = new ServiceBusClient(connectionString);
                 ServiceBusSender sender = client.CreateSender(QueueName);
@@ -71,6 +67,12 @@ namespace myapplication.Controllers
             {
                 _logger.LogError(ex, "Invalid argument while sending message to Service Bus");
                 return BadRequest(new { error = $"Invalid argument: {ex.Message}" });
+            }
+            catch (InvalidOperationException ex)
+            {
+                _logger.LogError(ex, "Configuration error while accessing Service Bus connection string");
+                return StatusCode(StatusCodes.Status500InternalServerError,
+                    new { error = "Service Bus connection string is not configured" });
             }
             catch (Exception ex)
             {
